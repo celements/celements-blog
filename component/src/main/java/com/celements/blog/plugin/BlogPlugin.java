@@ -30,6 +30,7 @@ import java.util.Set;
 import java.util.TreeMap;
 
 import org.apache.commons.codec.binary.Hex;
+import org.apache.commons.lang.StringUtils;
 import org.apache.velocity.VelocityContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -278,18 +279,20 @@ public class BlogPlugin extends XWikiDefaultPlugin {
 
   public String subscribeNewsletter(boolean inactiveWithoutMail, Map<String, String> request,
       XWikiContext context) throws XWikiException {
+    String email = StringUtils.trimToEmpty(request.get("emailadresse")).toLowerCase();
+    if (email.isEmpty()) {
+      return "";
+    }
     XWiki wiki = context.getWiki();
     boolean subscribed = false;
     boolean needsSave = false;
-    String email = request.get("emailadresse");
-    email = email.toLowerCase();
     String docName = getSubscriberDocName(email, context);
     LOGGER.info("ReceiverDoc is " + docName);
     XWikiDocument receiverDoc = wiki.getDocument(docName, context);
     XWikiDocument blogDoc = getBlogDoc(request, context);
     BaseObject obj = receiverDoc.getObject("Celements.NewsletterReceiverClass", "subscribed",
         blogDoc.getFullName(), false);
-    if ((email != null) && !"".equals(email.trim()) && (obj == null)) {
+    if (obj == null) {
       obj = receiverDoc.newObject("Celements.NewsletterReceiverClass", context);
       obj.setStringValue("email", email);
       if (!"XWiki.XWikiGuest".equals(context.getUser()) && !inactiveWithoutMail) {
@@ -317,7 +320,7 @@ public class BlogPlugin extends XWikiDefaultPlugin {
     LOGGER.trace("getStringValue: " + obj.getStringValue("subscribed"));
     if ((obj != null) && (obj.getIntValue("isactive") != 1) && "XWiki.XWikiGuest".equals(
         context.getUser()) && !inactiveWithoutMail) {
-      sendNewsletterActivationMail(obj, blogDoc, docName, request, context);
+      sendNewsletterActivationMail(obj, blogDoc, docName, email, context);
       subscribed = true;
     }
     if (!subscribed) {
@@ -327,9 +330,7 @@ public class BlogPlugin extends XWikiDefaultPlugin {
   }
 
   void sendNewsletterActivationMail(BaseObject obj, XWikiDocument blogDoc, String docName,
-      Map<String, String> request, XWikiContext context) throws XWikiException {
-    String email = request.get("emailadresse");
-    email = email.toLowerCase();
+      String email, XWikiContext context) throws XWikiException {
     if (context.getWiki().exists("Tools.NewsletterSubscriptionActivation", context)) {
       VelocityContext vcontext = ((VelocityContext) context.get("vcontext"));
       vcontext.put("activationKey", getActivationKey(obj, docName));
@@ -398,9 +399,12 @@ public class BlogPlugin extends XWikiDefaultPlugin {
   }
 
   public boolean unsubscribeNewsletter(XWikiContext context) throws XWikiException {
+    String email = StringUtils.trimToEmpty(context.getRequest().get("emailadresse"))
+        .toLowerCase().replace(' ', '+');
+    if (email.isEmpty()) {
+      return false;
+    }
     boolean unsubscribed = false;
-    String email = context.getRequest().get("emailadresse");
-    email = email.toLowerCase().replaceAll(" ", "+");
     XWikiDocument blogDoc = getBlogDoc(null, context);
     String subsDocName = getSubscriberDoc(email, context);
     if (!"".equals(subsDocName) && context.getWiki().exists(subsDocName, context)) {
@@ -415,7 +419,7 @@ public class BlogPlugin extends XWikiDefaultPlugin {
       }
     }
     BaseObject obj = blogDoc.getObject("Celements2.ReceiverEMail", "email", email, false);
-    if ((obj != null) && (email != "")) {
+    if (obj != null) {
       obj.setIntValue("is_active", 0);
       context.getWiki().saveDocument(blogDoc, context);
       // TODO send email to notice unsubscription - necessary?

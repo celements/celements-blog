@@ -42,6 +42,7 @@ import com.xpn.xwiki.XWikiException;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.objects.BaseObject;
 import com.xpn.xwiki.web.XWikiMessageTool;
+import com.xpn.xwiki.web.XWikiRequest;
 
 public class BlogPluginTest extends AbstractComponentTest {
 
@@ -54,6 +55,56 @@ public class BlogPluginTest extends AbstractComponentTest {
     plugin = new BlogPlugin("", "", getXContext());
     blogServiceMock = createDefaultMock(IBlogServiceRole.class);
     plugin.injected_BlogService = blogServiceMock;
+  }
+
+  @Test
+  public void testSubscribeNewsletter_trimsEmailBeforeLookupAndSave() throws Exception {
+    String receiverDocName = "NewsletterReceivers.abc";
+    XWikiDocument blogDoc = new XWikiDocument(new DocumentReference(getXContext().getDatabase(),
+        "My", "Newsletter"));
+    XWikiDocument receiverDoc = createDefaultMock(XWikiDocument.class);
+    XWikiContext context = mockContext(null, blogDoc);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.getParameterMap()).andReturn(Collections.singletonMap("emailadresse",
+        new String[] { " \tMyName+Tag@email.com \t" }));
+    mockQuery("myname+tag@email.com", Collections.singletonList(receiverDocName));
+    expect(getMock(XWiki.class).exists(receiverDocName, context)).andReturn(true);
+    expect(getMock(XWiki.class).getDocument(receiverDocName, context)).andReturn(receiverDoc);
+    expect(receiverDoc.getObject("Celements.NewsletterReceiverClass", "subscribed",
+        blogDoc.getFullName(), false)).andReturn(null);
+    BaseObject subscription = new BaseObject();
+    expect(receiverDoc.newObject("Celements.NewsletterReceiverClass", context))
+        .andReturn(subscription);
+    getMock(XWiki.class).saveDocument(receiverDoc, context);
+
+    replayDefault();
+    assertEquals(receiverDocName, plugin.subscribeNewsletter(false, context));
+    assertEquals("myname+tag@email.com", subscription.getStringValue("email"));
+    verifyDefault();
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_trimsEmailBeforeRestoringPlus() throws Exception {
+    XWikiDocument blogDoc = createDefaultMock(XWikiDocument.class);
+    XWikiContext context = mockContext(null, blogDoc);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.get("emailadresse")).andReturn(" XYZ@test.com");
+    mockQuery("xyz@test.com", Collections.emptyList());
+    expect(blogDoc.getObject("Celements2.BlogConfigClass")).andReturn(null);
+    expect(blogDoc.getObject("XWiki.ArticleClass")).andReturn(null);
+    expect(blogDoc.getFullName()).andReturn("My.Newsletter");
+    BaseObject subscription = new BaseObject();
+    subscription.setIntValue("is_active", 1);
+    expect(blogDoc.getObject("Celements2.ReceiverEMail", "email", "xyz@test.com", false))
+        .andReturn(subscription);
+    getMock(XWiki.class).saveDocument(blogDoc, context);
+
+    replayDefault();
+    assertTrue(plugin.unsubscribeNewsletter(context));
+    assertEquals(0, subscription.getIntValue("is_active"));
+    verifyDefault();
   }
 
   @Test
@@ -70,7 +121,7 @@ public class BlogPluginTest extends AbstractComponentTest {
         .andReturn(false);
     expect(getMock(XWiki.class).getDocument(eq("NewsletterReceivers.abc"), same(context))).andThrow(
         new XWikiException());
-    mockQuery(Collections.emptyList());
+    mockQuery("myname@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
     verifyDefault();
@@ -80,7 +131,7 @@ public class BlogPluginTest extends AbstractComponentTest {
   public void testBatchImportReceivers_activeAdd() throws Exception {
     Map<String, String> result = new TreeMap<>();
     result.put("myname@email.com", "active");
-    String importData = "\r\n,My Name <myName@email.com>,,,,";
+    String importData = "\r\n, \tmyName@email.com \t,,,,";
     String nl = "My.Newsletter";
     DocumentReference nlDocRef = new DocumentReference(getXContext().getDatabase(), "My",
         "Newsletter");
@@ -107,9 +158,10 @@ public class BlogPluginTest extends AbstractComponentTest {
         false))).andReturn(obj);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
-    mockQuery(Collections.emptyList());
+    mockQuery("myname@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
+    assertEquals("myname@email.com", obj.getStringValue("email"));
     verifyDefault();
   }
 
@@ -140,7 +192,7 @@ public class BlogPluginTest extends AbstractComponentTest {
     obj.setIntValue("isactive", 1);
     expect(doc1.getObject(eq("Celements.NewsletterReceiverClass"), eq("subscribed"), eq(nl), eq(
         false))).andReturn(obj).times(2);
-    mockQuery(list);
+    mockQuery("myname@email.com", list);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
     replayDefault();
@@ -175,7 +227,7 @@ public class BlogPluginTest extends AbstractComponentTest {
     obj.setIntValue("isactive", 0);
     expect(doc1.getObject(eq("Celements.NewsletterReceiverClass"), eq("subscribed"), eq(nl), eq(
         false))).andReturn(obj).times(2);
-    mockQuery(list);
+    mockQuery("myname@email.com", list);
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
     assertEquals(0, obj.getIntValue("isactive"));
@@ -216,7 +268,7 @@ public class BlogPluginTest extends AbstractComponentTest {
         false))).andReturn(obj);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
-    mockQuery(Collections.emptyList());
+    mockQuery("myname@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(true, importData, nl, context));
     verifyDefault();
@@ -304,12 +356,12 @@ public class BlogPluginTest extends AbstractComponentTest {
     return context;
   }
 
-  private void mockQuery(List<Object> result) throws Exception {
+  private void mockQuery(String email, List<Object> result) throws Exception {
     Query queryMock = createDefaultMock(Query.class);
     expect(getMock(QueryManager.class).createQuery(
         "from doc.object(Celements.NewsletterReceiverClass) as nr where nr.email = :email",
         Query.XWQL)).andReturn(queryMock).atLeastOnce();
-    expect(queryMock.bindValue(anyObject(String.class), anyObject()))
+    expect(queryMock.bindValue("email", email))
         .andReturn(queryMock).anyTimes();
     expect(queryMock.execute()).andReturn(result).atLeastOnce();
   }
