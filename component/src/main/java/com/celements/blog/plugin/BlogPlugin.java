@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.commons.codec.binary.Hex;
 import org.apache.commons.lang.StringUtils;
@@ -65,6 +67,7 @@ public class BlogPlugin extends XWikiDefaultPlugin {
 
   private static final String DEFAULT_RECEIVER_SPACE = "NewsletterReceivers";
   private static final Logger LOGGER = LoggerFactory.getLogger(BlogPlugin.class);
+  private static final Pattern NAMED_EMAIL = Pattern.compile("[^<>@]*<([^<>]+)>");
   IBlogServiceRole injected_BlogService;
 
   public BlogPlugin(String name, String className, XWikiContext context) {
@@ -225,38 +228,36 @@ public class BlogPlugin extends XWikiDefaultPlugin {
     Map<String, String> data = new HashMap<>();
     data.put("subsBlog", newsletterFullName);
     for (String emailCandidate : splitImportDataToEmailCandidates(importData)) {
-      if (containsEmailAddress(emailCandidate)) {
-        String email = extractEmailFromString(emailCandidate);
-        email = email.toLowerCase();
-        data.put("emailadresse", email);
-        XWikiDocument userDoc = null;
-        try {
-          String userDocName = subscribeNewsletter(inactive, data, context);
-          if ("".equals(userDocName)) {
-            userDocName = getSubscriberDoc(email, context);
-          }
-          userDoc = context.getWiki().getDocument(userDocName, context);
-        } catch (XWikiException e) {
-          LOGGER.error("Exception while subscribing email '" + email + "' to '" + newsletterFullName
-              + "'", e);
+      String entry = emailCandidate.trim();
+      if (entry.isEmpty()) {
+        continue;
+      }
+      Matcher namedEmail = NAMED_EMAIL.matcher(entry);
+      String email = (namedEmail.matches() ? namedEmail.group(1).trim() : entry).toLowerCase();
+      if (!getMailSender().isValidEmail(email)) {
+        results.put(emailCandidate, context.getMessageTool().get("cel_newsletter_subscriber_invalid"));
+        continue;
+      }
+
+      String status = "cel_newsletter_subscriber_invalid";
+      try {
+        String userDocName = subscribeNewsletter(inactive, email, data, context);
+        if (userDocName.isEmpty()) {
+          userDocName = getSubscriberDoc(email, context);
         }
+        XWikiDocument userDoc = context.getWiki().getDocument(userDocName, context);
         if (userDoc != null) {
           BaseObject subsObj = userDoc.getObject("Celements.NewsletterReceiverClass", "subscribed",
               newsletterFullName, false);
-          if ((subsObj != null) && (subsObj.getIntValue("isactive") == 1)) {
-            results.put(email, context.getMessageTool().get("cel_newsletter_subscriber_active"));
-          } else {
-            results.put(email, context.getMessageTool().get("cel_newsletter_subscriber_inactive"));
-          }
-        } else {
-          results.put(email, context.getMessageTool().get("cel_newsletter_subscriber_invalid"));
+          status = ((subsObj != null) && (subsObj.getIntValue("isactive") == 1))
+              ? "cel_newsletter_subscriber_active"
+              : "cel_newsletter_subscriber_inactive";
         }
-      } else {
-        if (emailCandidate.trim().length() > 0) {
-          results.put(emailCandidate, context.getMessageTool().get(
-              "cel_newsletter_subscriber_invalid"));
-        }
+      } catch (XWikiException e) {
+        LOGGER.error("Exception while subscribing email '" + email + "' to '" + newsletterFullName
+            + "'", e);
       }
+      results.put(email, context.getMessageTool().get(status));
     }
     return results;
   }
@@ -265,24 +266,16 @@ public class BlogPlugin extends XWikiDefaultPlugin {
     return importData.split("[,\r\n]+");
   }
 
-  String extractEmailFromString(String emailCandidate) {
-    return emailCandidate.replaceAll(getContainsEmailRegex(), "$1");
-  }
-
-  boolean containsEmailAddress(String email) {
-    return email.matches(getContainsEmailRegex());
-  }
-
-  String getContainsEmailRegex() {
-    return ".*?([\\w+\\.\\-\\_]+[@][\\w\\-\\_]+([.][\\w\\-\\_]+)+).*";
-  }
-
   public String subscribeNewsletter(boolean inactiveWithoutMail, Map<String, String> request,
       XWikiContext context) throws XWikiException {
     String email = StringUtils.trimToEmpty(request.get("emailadresse")).toLowerCase();
-    if (email.isEmpty()) {
-      return "";
-    }
+    return getMailSender().isValidEmail(email)
+        ? subscribeNewsletter(inactiveWithoutMail, email, request, context)
+        : "";
+  }
+
+  private String subscribeNewsletter(boolean inactiveWithoutMail, String email,
+      Map<String, String> request, XWikiContext context) throws XWikiException {
     XWiki wiki = context.getWiki();
     boolean subscribed = false;
     boolean needsSave = false;

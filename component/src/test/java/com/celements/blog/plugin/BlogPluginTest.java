@@ -85,6 +85,19 @@ public class BlogPluginTest extends AbstractComponentTest {
   }
 
   @Test
+  public void testSubscribeNewsletter_rejectsMalformedEmailBeforeLookup() throws Exception {
+    XWikiContext context = createDefaultMock(XWikiContext.class);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.getParameterMap()).andReturn(Collections.singletonMap("emailadresse",
+        new String[] { " user@example.com. " }));
+
+    replayDefault();
+    assertEquals("", plugin.subscribeNewsletter(false, context));
+    verifyDefault();
+  }
+
+  @Test
   public void testUnsubscribeNewsletter_trimsEmailBeforeRestoringPlus() throws Exception {
     XWikiDocument blogDoc = createDefaultMock(XWikiDocument.class);
     XWikiContext context = mockContext(null, blogDoc);
@@ -130,8 +143,8 @@ public class BlogPluginTest extends AbstractComponentTest {
   @Test
   public void testBatchImportReceivers_activeAdd() throws Exception {
     Map<String, String> result = new TreeMap<>();
-    result.put("myname@email.com", "active");
-    String importData = "\r\n, \tmyName@email.com \t,,,,";
+    result.put("/my~name+tag@email.com", "active");
+    String importData = "\r\n, \tMy Name </my~Name+Tag@email.com> \t,,,,";
     String nl = "My.Newsletter";
     DocumentReference nlDocRef = new DocumentReference(getXContext().getDatabase(), "My",
         "Newsletter");
@@ -158,10 +171,10 @@ public class BlogPluginTest extends AbstractComponentTest {
         false))).andReturn(obj);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
-    mockQuery("myname@email.com", Collections.emptyList());
+    mockQuery("/my~name+tag@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
-    assertEquals("myname@email.com", obj.getStringValue("email"));
+    assertEquals("/my~name+tag@email.com", obj.getStringValue("email"));
     verifyDefault();
   }
 
@@ -238,15 +251,18 @@ public class BlogPluginTest extends AbstractComponentTest {
   public void testBatchImportReceivers_inactiveAdd() throws Exception {
     Map<String, String> result = new TreeMap<>();
     result.put("myname@email.com", "inactive");
-    result.put("myName2@email", "invalid");
-    result.put("myName @email.com", "invalid");
-    String importData = "\r\n,myName @email.com,,,myName2@email\nmyName@email.com";
+    List<String> invalidEntries = List.of("myName @email.com", "myName2@email",
+        "a@example.coma@example.com", "a@example.com.", "First Last <a.@example.com>",
+        "a@example.com1500", "text a@example.com text", "First Last <a@example.com>text");
+    invalidEntries.forEach(entry -> result.put(entry, "invalid"));
+    String importData = String.join(",\r\n", invalidEntries) + "\nmyName@email.com";
     String nl = "My.Newsletter";
     DocumentReference nlDocRef = new DocumentReference(getXContext().getDatabase(), "My",
         "Newsletter");
     XWikiDocument doc1 = createDefaultMock(XWikiDocument.class);
     XWikiMessageTool messageTool = createDefaultMock(XWikiMessageTool.class);
-    expect(messageTool.get(eq("cel_newsletter_subscriber_invalid"))).andReturn("invalid").times(2);
+    expect(messageTool.get(eq("cel_newsletter_subscriber_invalid"))).andReturn("invalid")
+        .times(invalidEntries.size());
     expect(messageTool.get(eq("cel_newsletter_subscriber_inactive"))).andReturn("inactive").once();
     XWikiContext context = mockContext(messageTool, doc1);
     expect(getMock(XWiki.class).generateRandomString(eq(16))).andReturn("abc");
@@ -272,49 +288,6 @@ public class BlogPluginTest extends AbstractComponentTest {
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(true, importData, nl, context));
     verifyDefault();
-  }
-
-  @Test
-  public void testExtractEmailFromString() {
-    assertEquals("bla@da.ch", plugin.extractEmailFromString("gla@bla@da.ch"));
-    assertEquals("xpo+bedo@credo.ch", plugin.extractEmailFromString("xpo+bedo@credo.ch"));
-    assertEquals("aco@bla.tra", plugin.extractEmailFromString("H. Meier <aco@bla.tra>"));
-    assertEquals("aco@bla.tra", plugin.extractEmailFromString("wucht aco@bla.tra trala"));
-    assertEquals("myName.Meier-Mueller@mail.com", plugin.extractEmailFromString(
-        "myName.Meier-Mueller@mail.com"));
-    assertEquals("Meier_Mueller@mail.com", plugin.extractEmailFromString("Meier_Mueller@mail.com"));
-    assertEquals("Meier.Mueller@mail.com", plugin.extractEmailFromString("Meier.Mueller@mail.com"));
-  }
-
-  @Test
-  public void testContainsEmailAddress_true() {
-    assertTrue(plugin.containsEmailAddress("gla@bla@da.ch"));
-    assertTrue(plugin.containsEmailAddress("a@b.c"));
-    assertTrue(plugin.containsEmailAddress("xpo+bedo@credo.ch"));
-    assertTrue(plugin.containsEmailAddress("hans_wurscht@plumpl.com"));
-    assertTrue(plugin.containsEmailAddress("friz.meier@geier.xy"));
-    assertTrue(plugin.containsEmailAddress("plimm@blubb.co.uk"));
-    assertTrue(plugin.containsEmailAddress("baem@da-ga_ba.na_za.bla-ta.ch"));
-    assertTrue(plugin.containsEmailAddress("Heiri Meier <aco@bla.tra>"));
-    assertTrue(plugin.containsEmailAddress("wurscht aco@bla.tra tralla"));
-    assertTrue(plugin.containsEmailAddress("trullalla@is.icc.u-tokai.ac.jp"));
-  }
-
-  @Test
-  public void testContainsEmailAddress_false() {
-    assertFalse(plugin.containsEmailAddress(""));
-    assertFalse(plugin.containsEmailAddress("quatsch"));
-    assertFalse(plugin.containsEmailAddress("agar@agar"));
-    assertFalse(plugin.containsEmailAddress("@blab.com"));
-  }
-
-  @Test
-  public void testGetContainsEmailRegex() {
-    assertTrue("myName@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName.Meier@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName.Meier-Mueller@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName+test@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertFalse("Nice meaningless text.".matches(plugin.getContainsEmailRegex()));
   }
 
   @Test
