@@ -394,7 +394,7 @@ public class BlogPlugin extends XWikiDefaultPlugin {
   public boolean unsubscribeNewsletter(XWikiContext context) throws XWikiException {
     String email = StringUtils.trimToEmpty(context.getRequest().get("emailadresse"))
         .toLowerCase().replace(' ', '+');
-    if (email.isEmpty()) {
+    if (!getMailSender().isValidEmail(email)) {
       return false;
     }
     boolean unsubscribed = false;

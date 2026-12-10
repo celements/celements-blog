@@ -99,18 +99,44 @@ public class BlogPluginTest extends AbstractComponentTest {
 
   @Test
   public void testUnsubscribeNewsletter_trimsEmailBeforeRestoringPlus() throws Exception {
+    assertUnsubscribes(" XYZ@test.com", "xyz@test.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_preservesEncodedPlusTag() throws Exception {
+    assertUnsubscribes("User+Tag@example.com", "user+tag@example.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_restoresLegacyPlusTag() throws Exception {
+    assertUnsubscribes(" User Tag@example.com ", "user+tag@example.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_rejectsMalformedEmailBeforeLookupAndSave() throws Exception {
+    XWikiContext context = createDefaultMock(XWikiContext.class);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.get("emailadresse")).andReturn(" user+tag@example.com. ");
+
+    replayDefault();
+    assertFalse(plugin.unsubscribeNewsletter(context));
+    verifyDefault();
+  }
+
+  private void assertUnsubscribes(String emailParam, String email) throws Exception {
     XWikiDocument blogDoc = createDefaultMock(XWikiDocument.class);
     XWikiContext context = mockContext(null, blogDoc);
     XWikiRequest request = createDefaultMock(XWikiRequest.class);
     expect(context.getRequest()).andReturn(request);
-    expect(request.get("emailadresse")).andReturn(" XYZ@test.com");
-    mockQuery("xyz@test.com", Collections.emptyList());
+    expect(request.get("emailadresse")).andReturn(emailParam);
+    mockQuery(email, Collections.emptyList());
     expect(blogDoc.getObject("Celements2.BlogConfigClass")).andReturn(null);
     expect(blogDoc.getObject("XWiki.ArticleClass")).andReturn(null);
     expect(blogDoc.getFullName()).andReturn("My.Newsletter");
     BaseObject subscription = new BaseObject();
     subscription.setIntValue("is_active", 1);
-    expect(blogDoc.getObject("Celements2.ReceiverEMail", "email", "xyz@test.com", false))
+    expect(blogDoc.getObject("Celements2.ReceiverEMail", "email", email, false))
         .andReturn(subscription);
     getMock(XWiki.class).saveDocument(blogDoc, context);
 
