@@ -42,6 +42,7 @@ import com.xpn.xwiki.XWikiException;
 import com.xpn.xwiki.doc.XWikiDocument;
 import com.xpn.xwiki.objects.BaseObject;
 import com.xpn.xwiki.web.XWikiMessageTool;
+import com.xpn.xwiki.web.XWikiRequest;
 
 public class BlogPluginTest extends AbstractComponentTest {
 
@@ -54,6 +55,95 @@ public class BlogPluginTest extends AbstractComponentTest {
     plugin = new BlogPlugin("", "", getXContext());
     blogServiceMock = createDefaultMock(IBlogServiceRole.class);
     plugin.injected_BlogService = blogServiceMock;
+  }
+
+  @Test
+  public void testSubscribeNewsletter_trimsEmailBeforeLookupAndSave() throws Exception {
+    String receiverDocName = "NewsletterReceivers.abc";
+    XWikiDocument blogDoc = new XWikiDocument(new DocumentReference(getXContext().getDatabase(),
+        "My", "Newsletter"));
+    XWikiDocument receiverDoc = createDefaultMock(XWikiDocument.class);
+    XWikiContext context = mockContext(null, blogDoc);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.getParameterMap()).andReturn(Collections.singletonMap("emailadresse",
+        new String[] { " \tMyName+Tag@email.com \t" }));
+    mockQuery("myname+tag@email.com", Collections.singletonList(receiverDocName));
+    expect(getMock(XWiki.class).exists(receiverDocName, context)).andReturn(true);
+    expect(getMock(XWiki.class).getDocument(receiverDocName, context)).andReturn(receiverDoc);
+    expect(receiverDoc.getObject("Celements.NewsletterReceiverClass", "subscribed",
+        blogDoc.getFullName(), false)).andReturn(null);
+    BaseObject subscription = new BaseObject();
+    expect(receiverDoc.newObject("Celements.NewsletterReceiverClass", context))
+        .andReturn(subscription);
+    getMock(XWiki.class).saveDocument(receiverDoc, context);
+
+    replayDefault();
+    assertEquals(receiverDocName, plugin.subscribeNewsletter(false, context));
+    assertEquals("myname+tag@email.com", subscription.getStringValue("email"));
+    verifyDefault();
+  }
+
+  @Test
+  public void testSubscribeNewsletter_rejectsMalformedEmailBeforeLookup() throws Exception {
+    XWikiContext context = createDefaultMock(XWikiContext.class);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.getParameterMap()).andReturn(Collections.singletonMap("emailadresse",
+        new String[] { " user@example.com. " }));
+
+    replayDefault();
+    assertEquals("", plugin.subscribeNewsletter(false, context));
+    verifyDefault();
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_trimsEmailBeforeRestoringPlus() throws Exception {
+    assertUnsubscribes(" XYZ@test.com", "xyz@test.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_preservesEncodedPlusTag() throws Exception {
+    assertUnsubscribes("User+Tag@example.com", "user+tag@example.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_restoresLegacyPlusTag() throws Exception {
+    assertUnsubscribes(" User Tag@example.com ", "user+tag@example.com");
+  }
+
+  @Test
+  public void testUnsubscribeNewsletter_rejectsMalformedEmailBeforeLookupAndSave() throws Exception {
+    XWikiContext context = createDefaultMock(XWikiContext.class);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.get("emailadresse")).andReturn(" user+tag@example.com. ");
+
+    replayDefault();
+    assertFalse(plugin.unsubscribeNewsletter(context));
+    verifyDefault();
+  }
+
+  private void assertUnsubscribes(String emailParam, String email) throws Exception {
+    XWikiDocument blogDoc = createDefaultMock(XWikiDocument.class);
+    XWikiContext context = mockContext(null, blogDoc);
+    XWikiRequest request = createDefaultMock(XWikiRequest.class);
+    expect(context.getRequest()).andReturn(request);
+    expect(request.get("emailadresse")).andReturn(emailParam);
+    mockQuery(email, Collections.emptyList());
+    expect(blogDoc.getObject("Celements2.BlogConfigClass")).andReturn(null);
+    expect(blogDoc.getObject("XWiki.ArticleClass")).andReturn(null);
+    expect(blogDoc.getFullName()).andReturn("My.Newsletter");
+    BaseObject subscription = new BaseObject();
+    subscription.setIntValue("is_active", 1);
+    expect(blogDoc.getObject("Celements2.ReceiverEMail", "email", email, false))
+        .andReturn(subscription);
+    getMock(XWiki.class).saveDocument(blogDoc, context);
+
+    replayDefault();
+    assertTrue(plugin.unsubscribeNewsletter(context));
+    assertEquals(0, subscription.getIntValue("is_active"));
+    verifyDefault();
   }
 
   @Test
@@ -70,7 +160,7 @@ public class BlogPluginTest extends AbstractComponentTest {
         .andReturn(false);
     expect(getMock(XWiki.class).getDocument(eq("NewsletterReceivers.abc"), same(context))).andThrow(
         new XWikiException());
-    mockQuery(Collections.emptyList());
+    mockQuery("myname@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
     verifyDefault();
@@ -79,8 +169,8 @@ public class BlogPluginTest extends AbstractComponentTest {
   @Test
   public void testBatchImportReceivers_activeAdd() throws Exception {
     Map<String, String> result = new TreeMap<>();
-    result.put("myname@email.com", "active");
-    String importData = "\r\n,My Name <myName@email.com>,,,,";
+    result.put("/my~name+tag@email.com", "active");
+    String importData = "\r\n, \tMy Name </my~Name+Tag@email.com> \t,,,,";
     String nl = "My.Newsletter";
     DocumentReference nlDocRef = new DocumentReference(getXContext().getDatabase(), "My",
         "Newsletter");
@@ -107,9 +197,10 @@ public class BlogPluginTest extends AbstractComponentTest {
         false))).andReturn(obj);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
-    mockQuery(Collections.emptyList());
+    mockQuery("/my~name+tag@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
+    assertEquals("/my~name+tag@email.com", obj.getStringValue("email"));
     verifyDefault();
   }
 
@@ -140,7 +231,7 @@ public class BlogPluginTest extends AbstractComponentTest {
     obj.setIntValue("isactive", 1);
     expect(doc1.getObject(eq("Celements.NewsletterReceiverClass"), eq("subscribed"), eq(nl), eq(
         false))).andReturn(obj).times(2);
-    mockQuery(list);
+    mockQuery("myname@email.com", list);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
     replayDefault();
@@ -175,7 +266,7 @@ public class BlogPluginTest extends AbstractComponentTest {
     obj.setIntValue("isactive", 0);
     expect(doc1.getObject(eq("Celements.NewsletterReceiverClass"), eq("subscribed"), eq(nl), eq(
         false))).andReturn(obj).times(2);
-    mockQuery(list);
+    mockQuery("myname@email.com", list);
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(false, importData, nl, context));
     assertEquals(0, obj.getIntValue("isactive"));
@@ -186,15 +277,18 @@ public class BlogPluginTest extends AbstractComponentTest {
   public void testBatchImportReceivers_inactiveAdd() throws Exception {
     Map<String, String> result = new TreeMap<>();
     result.put("myname@email.com", "inactive");
-    result.put("myName2@email", "invalid");
-    result.put("myName @email.com", "invalid");
-    String importData = "\r\n,myName @email.com,,,myName2@email\nmyName@email.com";
+    List<String> invalidEntries = List.of("myName @email.com", "myName2@email",
+        "a@example.coma@example.com", "a@example.com.", "First Last <a.@example.com>",
+        "a@example.com1500", "text a@example.com text", "First Last <a@example.com>text");
+    invalidEntries.forEach(entry -> result.put(entry, "invalid"));
+    String importData = String.join(",\r\n", invalidEntries) + "\nmyName@email.com";
     String nl = "My.Newsletter";
     DocumentReference nlDocRef = new DocumentReference(getXContext().getDatabase(), "My",
         "Newsletter");
     XWikiDocument doc1 = createDefaultMock(XWikiDocument.class);
     XWikiMessageTool messageTool = createDefaultMock(XWikiMessageTool.class);
-    expect(messageTool.get(eq("cel_newsletter_subscriber_invalid"))).andReturn("invalid").times(2);
+    expect(messageTool.get(eq("cel_newsletter_subscriber_invalid"))).andReturn("invalid")
+        .times(invalidEntries.size());
     expect(messageTool.get(eq("cel_newsletter_subscriber_inactive"))).andReturn("inactive").once();
     XWikiContext context = mockContext(messageTool, doc1);
     expect(getMock(XWiki.class).generateRandomString(eq(16))).andReturn("abc");
@@ -216,53 +310,10 @@ public class BlogPluginTest extends AbstractComponentTest {
         false))).andReturn(obj);
     getMock(XWiki.class).saveDocument(same(doc1), same(context));
     expectLastCall();
-    mockQuery(Collections.emptyList());
+    mockQuery("myname@email.com", Collections.emptyList());
     replayDefault();
     assertEquals(result, plugin.batchImportReceivers(true, importData, nl, context));
     verifyDefault();
-  }
-
-  @Test
-  public void testExtractEmailFromString() {
-    assertEquals("bla@da.ch", plugin.extractEmailFromString("gla@bla@da.ch"));
-    assertEquals("xpo+bedo@credo.ch", plugin.extractEmailFromString("xpo+bedo@credo.ch"));
-    assertEquals("aco@bla.tra", plugin.extractEmailFromString("H. Meier <aco@bla.tra>"));
-    assertEquals("aco@bla.tra", plugin.extractEmailFromString("wucht aco@bla.tra trala"));
-    assertEquals("myName.Meier-Mueller@mail.com", plugin.extractEmailFromString(
-        "myName.Meier-Mueller@mail.com"));
-    assertEquals("Meier_Mueller@mail.com", plugin.extractEmailFromString("Meier_Mueller@mail.com"));
-    assertEquals("Meier.Mueller@mail.com", plugin.extractEmailFromString("Meier.Mueller@mail.com"));
-  }
-
-  @Test
-  public void testContainsEmailAddress_true() {
-    assertTrue(plugin.containsEmailAddress("gla@bla@da.ch"));
-    assertTrue(plugin.containsEmailAddress("a@b.c"));
-    assertTrue(plugin.containsEmailAddress("xpo+bedo@credo.ch"));
-    assertTrue(plugin.containsEmailAddress("hans_wurscht@plumpl.com"));
-    assertTrue(plugin.containsEmailAddress("friz.meier@geier.xy"));
-    assertTrue(plugin.containsEmailAddress("plimm@blubb.co.uk"));
-    assertTrue(plugin.containsEmailAddress("baem@da-ga_ba.na_za.bla-ta.ch"));
-    assertTrue(plugin.containsEmailAddress("Heiri Meier <aco@bla.tra>"));
-    assertTrue(plugin.containsEmailAddress("wurscht aco@bla.tra tralla"));
-    assertTrue(plugin.containsEmailAddress("trullalla@is.icc.u-tokai.ac.jp"));
-  }
-
-  @Test
-  public void testContainsEmailAddress_false() {
-    assertFalse(plugin.containsEmailAddress(""));
-    assertFalse(plugin.containsEmailAddress("quatsch"));
-    assertFalse(plugin.containsEmailAddress("agar@agar"));
-    assertFalse(plugin.containsEmailAddress("@blab.com"));
-  }
-
-  @Test
-  public void testGetContainsEmailRegex() {
-    assertTrue("myName@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName.Meier@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName.Meier-Mueller@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertTrue("myName+test@mail.com".matches(plugin.getContainsEmailRegex()));
-    assertFalse("Nice meaningless text.".matches(plugin.getContainsEmailRegex()));
   }
 
   @Test
@@ -304,12 +355,12 @@ public class BlogPluginTest extends AbstractComponentTest {
     return context;
   }
 
-  private void mockQuery(List<Object> result) throws Exception {
+  private void mockQuery(String email, List<Object> result) throws Exception {
     Query queryMock = createDefaultMock(Query.class);
     expect(getMock(QueryManager.class).createQuery(
         "from doc.object(Celements.NewsletterReceiverClass) as nr where nr.email = :email",
         Query.XWQL)).andReturn(queryMock).atLeastOnce();
-    expect(queryMock.bindValue(anyObject(String.class), anyObject()))
+    expect(queryMock.bindValue("email", email))
         .andReturn(queryMock).anyTimes();
     expect(queryMock.execute()).andReturn(result).atLeastOnce();
   }
